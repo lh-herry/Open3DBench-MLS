@@ -1,0 +1,403 @@
+\documentclass[sigconf,nonacm]{acmart}
+
+\settopmatter{printacmref=false,printccs=false,printfolios=true}
+\setcopyright{none}
+\citestyle{acmnumeric}
+
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{arrows.meta,positioning,calc}
+
+\newcommand{\pos}[1]{\left[#1\right]_{+}}
+\newcommand{\tns}{\operatorname{TNS}}
+\newcommand{\wns}{\operatorname{WNS}}
+\newcommand{\drc}{\operatorname{DRC}}
+\newcommand{\wl}{\operatorname{WL}}
+\newcommand{\doi}[1]{\url{https://doi.org/#1}}
+
+\setlength{\emergencystretch}{1.5em}
+\setlength{\textfloatsep}{6pt plus 2pt minus 2pt}
+\setlength{\floatsep}{5pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{6pt plus 2pt minus 2pt}
+\setlength{\abovecaptionskip}{3pt}
+\setlength{\belowcaptionskip}{1pt}
+
+\begin{document}
+
+\title[MLS v3: Timing-Guided Metal Layer Sharing for F2F 3D Global Routing]{MLS v3: Timing-Guided Metal Layer Sharing with Post-DRT Feedback for Face-to-Face 3D Global Routing}
+
+\author{Tongbin Zhao and Han Liu}
+\affiliation{%
+  \institution{Peking University --- VLSI CAD (Fall 2026)}
+  \city{Beijing}
+  \country{China}
+}
+\renewcommand{\shortauthors}{Tongbin Zhao and Han Liu}
+
+\begin{abstract}
+Face-to-face (F2F) memory-on-logic 3D integrated circuits exhibit acute routing asymmetry: standard-cell interconnects congest the bottom logic die while upper memory-die layers remain underutilized. Metal layer sharing (MLS) detours a logic-die net across the upper die through two hybrid bonding terminals (HBTs), yet added HBT parasitics, vertical via stacks, and detailed-routing (DRT) perturbations often hurt setup timing under coarse global-routing (GRT) surrogates. We present \textbf{MLS v3}, a closed-loop outer optimization framework around a die-isolated 3D global router. First, an order-faithful post-DRT static timing replay covers 100\% of violated endpoints (vs.\ 18.7\% under capped GRT STA) and drives a three-stream proposer scanning until 32 distinct productive nets yield legal edits. Second, a hybrid partitioner combines geometric spanning-tree cuts with SPEF RC-tree Steiner cuts to offload bounded branches ($\le 32$ sinks) of critical high-fanout nets, scheduled without hard vetoes by an empirical length-binned RC and marginal A* congestion proxy. Third, a multi-state diversity beam search evaluates GRT-valid candidates via the unchanged official DRT/RCX/STA flow under repeat-conservative baseline guards. On \texttt{bp\_fe}, cold-start MLS v3 reduces total and worst negative slack (TNS/WNS) magnitudes by 3.88\% ($+342.69$\,ns) and 16.78\% ($+0.673$\,ns) while reducing DRC and wirelength using two extra HBTs. Diagnostic transfer runs on \texttt{bp\_be} further show why baseline timing guards are vital when wirelength-saving 3D detours conflict with critical-path delay.
+\end{abstract}
+
+\keywords{3D-IC, face-to-face hybrid bonding, global routing, metal layer sharing, timing-driven optimization}
+
+\maketitle
+
+\section{Introduction}
+Face-to-face (F2F) hybrid bonding joins two dies directly across a high-density copper pad lattice~\cite{benchmark,liao2024tcad}. In memory-on-logic F2F stacks—such as Topic~5 of the 2026 EDA Elite Challenge~\cite{contest}—routing demand is strongly asymmetric: bottom logic-die layers (\texttt{metal2}--\texttt{metal10}) suffer severe congestion, whereas upper memory-die layers (\texttt{metal11}--\texttt{metal20}) retain spare tracks over macro channels. \emph{Metal layer sharing} (MLS)~\cite{mls,h3d} exploits this spare capacity by splitting a 2D logic-die net into two bottom subnets bridged across an upper-die bypass via two hybrid bonding terminals (HBTs).
+
+However, MLS for timing closure is strongly non-monotonic. Each shared net adds two HBTs ($3\,\Omega$, $0.6$\,fF each), traverses two vertical via stacks to the \texttt{metal10}/\texttt{metal11} interface, and perturbs neighboring DRT topologies. Our earlier iterations (\texttt{MLS v1}/\texttt{v2}) exposed three structural bottlenecks in GRT-guided search:
+\begin{itemize}\setlength{\itemsep}{1pt}\setlength{\topsep}{2pt}\setlength{\parsep}{0pt}
+  \item \textbf{GRT-to-DRT surrogate mismatch:} Even after fixing flat-SPEF divider collisions (raising GRT-vs.-DRT TNS Spearman correlation from $0.143$ to $0.829$), post-GRT STA predicted $-137.1$\,ns $\Delta\tns$ on a trial that achieved $+227.2$\,ns post-DRT $\Delta\tns$.
+  \item \textbf{Candidate starvation \& high-fanout blindness:} Top-24 net truncation plus a hard $50\,\mu$m cross-partition pin-distance filter discarded 22 of 24 nets (leaving 2 productive nets). Moreover, a $\text{fanout}\le 32$ cap excluded critical high-fanout nets, while GRT's 2{,}000-path limit covered only $18.7\%$ of violated endpoints.
+  \item \textbf{Monotonic parent-guard trapping:} Requiring every child to beat its immediate parent on all secondary metrics pruned promising trajectories whose DRC rose slightly above an intermediate parent while staying well below the baseline.
+\end{itemize}
+
+We address these challenges in \textbf{MLS v3} (\path{opt-code/mls_v3}; repository: \url{https://github.com/lh-herry/Open3DBench-MLS/tree/main}). We add read-only resource export to FastRoute~\cite{fastroute} in OpenROAD and retain the official TritonRoute~\cite{tritonroute}, OpenRCX, and OpenSTA evaluation. Our contributions are:
+\begin{enumerate}\setlength{\itemsep}{1pt}\setlength{\topsep}{2pt}\setlength{\parsep}{0pt}
+  \item \textbf{Order-Faithful Post-DRT Replay \& Productive Screening:} Read-only post-DRT STA replay matching the evaluator's Liberty load order achieves 100\% violated-endpoint coverage and drives a three-stream proposer until 32 productive nets yield legal edits.
+  \item \textbf{Hybrid RMST/RC-Subtree Partitioning \& Non-Vetoing Proxy:} Combining rectilinear minimum spanning tree (RMST) cuts with SPEF RC-tree cuts enables surgical branch offloading ($1\le |T_n|\le 32$) on high-fanout nets, scheduled (never vetoed) by length-binned empirical RC and marginal A* congestion proxies.
+  \item \textbf{Baseline-Anchored Diversity Beam Search:} A resumable $B=3$ beam search with persistent baseline exploration, transactional OpenDB edits, $\pm p$ site/cut refinements, and repeat-conservative baseline acceptance guards.
+\end{enumerate}
+
+\section{Problem Formulation and Baseline}
+\subsection{Inputs, Outputs, and Feasibility}
+Given a post-CTS placed F2F 3D design (DEF/Verilog, LEF, Liberty libraries, SDC, and pre-placed 3D HBTs), the router outputs \path{5_1_grt.odb} containing die-isolated global guides, HBT coordinates, and subnet connectivity~\cite{contest}. Non-HBT cells and I/Os are fixed, and collapsing HBT pairs must recover the original logical netlist.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    font=\sffamily\scriptsize,
+    >=Latex,
+    cell/.style={draw=black!75, rounded corners=1.5pt, fill=white, minimum height=10pt, inner sep=2pt},
+    hbt/.style={draw=orange!85!black, thick, fill=orange!25, minimum width=14pt, minimum height=9pt, rounded corners=1pt}
+]
+  % Upper Die
+  \fill[blue!6, rounded corners=2pt, draw=blue!40] (0,1.52) rectangle (8.1,2.60);
+  \node[anchor=north west, text=blue!70!black, font=\sffamily\scriptsize\bfseries] at (0.10,2.55) {Upper Memory Die (\texttt{metal11}--\texttt{metal20}: Spare Routing Tracks)};
+  \draw[blue!75!black, very thick] (2.95,1.84) -- node[above, font=\sffamily\tiny] {Upper bypass $n_u$ ($64.0\,\mu$m span on \texttt{net1194})} (6.05,1.84);
+  \fill[blue!80!black] (2.95,1.84) circle (1.5pt);
+  \fill[blue!80!black] (6.05,1.84) circle (1.5pt);
+
+  % Bonding interface
+  \draw[dashed, black!45] (0,1.28) -- (8.1,1.28);
+  \node[anchor=west, text=black!70, font=\sffamily\tiny] at (0.08,1.39) {F2F Lattice ($p{=}6.4\,\mu$m, $3\,\Omega$, $0.6$\,fF)};
+  \node[hbt] (hbta) at (2.95,1.28) {$a_n$};
+  \node[hbt] (hbtb) at (6.05,1.28) {$b_n$};
+
+  % Bottom Die
+  \fill[red!5, rounded corners=2pt, draw=red!35] (0,-0.10) rectangle (8.1,1.04);
+  \node[anchor=south west, text=red!70!black, font=\sffamily\scriptsize\bfseries] at (0.10,-0.07) {Bottom Logic Die (\texttt{metal2}--\texttt{metal10}: High Congestion)};
+
+  \node[cell, fill=green!12] (drv) at (0.72,0.64) {Driver $d_n$};
+  \node[cell] (rem) at (2.22,0.64) {$S_n{\setminus}T_n$ (698)};
+  \node[draw=red!60!black, dashed, fill=red!14, rounded corners=2pt, minimum width=1.35cm, minimum height=0.36cm, font=\sffamily\tiny, align=center] (cong) at (4.50,0.64) {Logic-Die\\Congestion};
+  \node[cell, fill=orange!12] (mig) at (7.05,0.64) {RC Subtree $T_n$ (5)};
+
+  % Connections & Via stacks
+  \draw[thick, black!80, ->] (drv.east) -- (rem.west);
+  \draw[thick, black!80] (1.38,0.64) -- (1.38,0.92) -- (2.95,0.92);
+  \draw[very thick, orange!85!black, <->] (2.95,0.90) -- (hbta.south);
+  \draw[very thick, orange!85!black, <->] (hbta.north) -- (2.95,1.84);
+  \draw[very thick, orange!85!black, <->] (6.05,1.84) -- (hbtb.north);
+  \draw[very thick, orange!85!black, <->] (hbtb.south) -- (6.05,0.64);
+  \draw[thick, black!80, ->] (6.05,0.64) -- (mig.west);
+
+  \node[font=\sffamily\tiny, text=black!75] at (2.05,0.99) {$n_{b0}$};
+  \node[font=\sffamily\tiny, text=black!75] at (6.42,0.88) {$n_{b1}$};
+\end{tikzpicture}
+\Description{Cross-section of face-to-face 3D-IC metal layer sharing showing bottom logic die subnets nb0 and nb1 bridged through HBTs an and bn to upper memory die subnet nu.}
+\caption{Physical F2F 3D-IC cross-section of one MLS operation, illustrated on our \texttt{bp\_fe} cold-start winner (\texttt{net1194}): surgical RC-subtree offloading detours 5 critical sinks via the upper die while keeping the driver and 698 sinks local.}
+\label{fig:split}
+\end{figure}
+
+For an eligible bottom-die 2D net $n=(d_n, S_n)$ with driver $d_n$ and sinks $S_n$, an MLS edit chooses a nonempty migrated sink set $T_n \subseteq S_n$ and legal HBT lattice sites $a_n, b_n$ (pitch $p = 6.4\,\mu$m, pad $0.8\,\mu$m, grid-aligned; Figure~\ref{fig:split}). Net $n$ splits into bottom source subnet $n_{b0}$ ($\{d_n\}\cup(S_n\setminus T_n)$ to $a_n^B$), upper bridge $n_u$ ($a_n^U$ to $b_n^U$ on \texttt{metal11}--\texttt{metal20}), and bottom sink subnet $n_{b1}$ ($b_n^B$ to $T_n$). Sites must avoid die boundaries, \texttt{metal10}/\texttt{metal11} obstacles, and occupied HBTs while satisfying $\|a_n - b_n\|_\infty \ge p$. With lattice capacity $C_H$ and $H_0$ initial HBTs, v3 enforces the free HBT budget $H_0 + 2|\mathcal{O}| \le \lfloor 0.3 C_H \rfloor$ for edit set $\mathcal{O}$, keeping original 3D-net HBTs fixed.
+
+For setup endpoints $e$ with slack $s_e$, timing metrics are
+\begin{equation}
+  \tns = \sum_{e} \min(0, s_e), \qquad \wns = \min\!\left(0, \min_{e} s_e\right),
+\end{equation}
+where larger values improve timing. Contest scoring weights $\tns$, $\wns$, runtime, wirelength ($\wl$), $\drc$, and HBT excess by $25/20/25/10/10/10\%$~\cite{contest}; our search maximizes post-DRT $\tns$ under strict baseline non-degradation guards on $\wns$, $\drc$, $\wl$, and zero HBT excess.
+
+\subsection{Supplied Die-Isolated Baseline}
+The baseline performs no MLS edits. It separates existing bottom and upper subnets, runs two isolated OpenROAD/FastRoute passes clamped to \texttt{metal2}--\texttt{metal10} and \texttt{metal11}--\texttt{metal20} with existing HBTs as terminals, and merges guides into \path{5_1_grt.odb}. Because layer bounds forbid automatic cross-die overflow, reusing this exact backend after MLS edits isolates the impact of MLS planning.
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+    font=\sffamily\scriptsize,
+    >=Latex,
+    box/.style={draw=black!75, rounded corners=2pt, minimum height=0.76cm, align=center, inner sep=3pt},
+    s1/.style={box, fill=blue!8, draw=blue!55!black},
+    s2/.style={box, fill=teal!8, draw=teal!60!black},
+    s3/.style={box, fill=orange!10, draw=orange!70!black},
+    s4/.style={box, fill=purple!8, draw=purple!60!black},
+    arr/.style={->, thick, black!75}
+]
+  \node[s1, text width=2.22cm] (input) at (0,0) {\textbf{1. Post-CTS Input}\\DEF/LEF/Lib/SDC\\\& Baseline $2\times$ Eval};
+  \node[s4, text width=2.52cm] (replay) at (2.82,0) {\textbf{2. Order-Faithful STA}\\Post-DRT ODB+SPEF\\100\% Violated Endpts};
+  \node[s2, text width=2.72cm] (prop) at (5.90,0) {\textbf{3. 3-Stream Proposer}\\Timing / Geom / Explore\\Scan to 32 Productive Nets};
+  \node[s2, text width=2.82cm] (part) at (9.12,0) {\textbf{4. Hybrid Partitioner}\\RMST $\cup$ SPEF RC Cuts\\Subtrees $|T_e|{\le}32$ \& HBTs};
+  \node[s3, text width=2.62cm] (proxy) at (12.30,0) {\textbf{5. Proxy Scheduler}\\Binned Layer RC Elmore\\+ Marginal A* (No Veto)};
+  \node[s3, text width=2.42cm] (oracle) at (15.28,0) {\textbf{6. GRT \& DRT Oracle}\\3:2:1 Batch $\to$ OpenDB\\TritonRoute + RCX + STA};
+
+  \draw[arr] (input) -- (replay);
+  \draw[arr] (replay) -- (prop);
+  \draw[arr] (prop) -- (part);
+  \draw[arr] (part) -- (proxy);
+  \draw[arr] (proxy) -- (oracle);
+
+  \node[s1, fill=green!9, draw=green!50!black, text width=11.5cm, minimum height=0.46cm] (beam) at (9.05,-0.90) {\textbf{7. Baseline-Anchored Diversity Beam ($B=3$ Distinct-Net Elites $+$ Baseline Parent):} Guard check ($T_x^- > T_0^+ + \eta,\; W_x^- \ge W_0^+,\; D_x^+ \le D_0^-,\; L_x^+ \le L_0^-$), cut/site $\pm p$ refinement, checkpointing, and $2\times$ independent final verification};
+
+  \draw[arr] (oracle.south) |- (beam.east);
+  \draw[arr] (beam.west) -| (replay.south);
+\end{tikzpicture}%
+}
+\Description{Seven-stage closed-loop architecture diagram of MLS v3 connecting post-CTS input, post-DRT STA replay, 3-stream proposer, hybrid partitioner, proxy scheduler, GRT and DRT oracle, and baseline-anchored diversity beam.}
+\caption{Closed-loop architecture of MLS v3. Every candidate state is replayed transactionally from pristine post-CTS input and verified by the unchanged official detailed-routing, extraction, and timing oracle.}
+\label{fig:flow}
+\end{figure*}
+
+\section{The MLS v3 Algorithm}
+Figure~\ref{fig:flow} shows MLS v3's closed-loop workflow: Python orchestrates planning and search, Tcl performs transactional OpenDB mutations and STA extraction, and Docker containers isolate GRT and official evaluation.
+
+\subsection{Order-Faithful Post-DRT STA Replay and Productive Screening}
+To eliminate GRT parasitic blind spots without modifying the evaluator, MLS v3 replays OpenSTA read-only on retained post-DRT artifacts (\path{6_final.odb}, \path{6_final.spef}, SDC). Notably, loading identical Liberty files in alphabetical glob order shifted \texttt{bp\_fe} baseline $\tns$ from $-8828.74$ to $-8827.19$\,ns due to cell precedence; parsing the exact \texttt{ADDITIONAL\_LIBS} order from \path{config.mk} reproduces official $\tns$ ($-8828.7388$\,ns) and $\wns$ ($-4.00944$\,ns) within quantization tolerance.
+
+The replay exports all constrained endpoints, traces at least one path whenever $s_e \le 0.1$\,ns, and extracts up to three competing paths for the worst 1{,}024 endpoints. Letting $\mathcal{P}_{n,e}$ denote sampled paths to endpoint $e$ traversing net $n$ with branch delay $d_{n,p}$ (ns), net criticality $K(n)$ deduplicates competing paths per endpoint:
+\begin{equation}
+  K(n) = \sum_{e} \max_{p \in \mathcal{P}_{n,e}} \Bigl\{ \pos{-s_e}\bigl(1 + \pos{d_{n,p}}\bigr) \Bigr\},
+\label{eq:crit}
+\end{equation}
+with sink criticality $K(n,s)$ defined analogously over branches entering sink $s$. Geometry priority combines bounding-box half-perimeter and mean routed congestion potential: $G(n) = (1 + \bar{\Phi}_n)\cdot \operatorname{HPWL}(n)$.
+
+Excluding immutable, NDR, and non-critical high-fanout nets ($|S_n|>32$ with $K(n)=0$), the proposer interleaves three queues: descending $(K(n), G(n))$, descending $G(n)$, and deterministic hash order. Unlike v2, v3 drops top-24 net truncation and the hard $50\,\mu$m pin-separation filter, scanning until \textbf{32 distinct productive nets} produce legal HBT proposals.
+
+\subsection{Hybrid Subtree Partitioning and HBT Pairing}
+MLS v3 adapts sink partitioning to net fanout:
+\begin{itemize}\setlength{\itemsep}{1pt}\setlength{\topsep}{2pt}\setlength{\parsep}{0pt}
+  \item \textbf{Ordinary nets ($|S_n| \le 32$):} Candidate cuts take the union of single-edge cuts of a pin-coordinate RMST and single-edge cuts of the verified post-GRT SPEF RC tree rooted at $d_n$.
+  \item \textbf{Critical high-fanout nets ($|S_n| > 32$):} To avoid massive fanout disruption, the full profile extracts post-GRT SPEF RC subtrees satisfying $1 \le |T_e| \le 32$ (Figure~\ref{fig:split}), offloading a compact critical branch while leaving the driver and remaining sinks untouched.
+\end{itemize}
+Partitions are ranked by migrated sink criticality $\sum_{s\in T_n} K(n,s)$, span, and cross-cut pin separation. For each net's top three partitions, up to four legal HBT sites per side are selected within radii $3p$--$8p$ around both the closest cross-cut pin pair (used purely as an anchor) and the partition coordinate-median rectangle, ranked by Manhattan access distance plus local two-die congestion pressure. Up to eight conflict-free pairs $(a_n,b_n)$ are kept per cut. From accepted states ($|\mathcal{O}|\le 4$), v3 also proposes partition replacements and $\pm p$ four-neighbor HBT site shifts.
+
+\begin{table*}[t]
+\centering
+\caption{Official post-DRT results on \texttt{bp\_fe} ($H_{\mathrm{free}}=1729$) and diagnostic transfer on \texttt{bp\_be} ($H_{\mathrm{free}}=2176$). Larger TNS/WNS and smaller DRC/WL are better. Selected \texttt{bp\_fe} states pass legality, post-extraction connectivity, and independent repeat checks.}
+\label{tab:main}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{llrrrrrrrrrr}
+\toprule
+Case & Configuration / Arm & Budget & Accepted & TNS (ns) & $\Delta$TNS (ns) & WNS (ns) & $\Delta$WNS (ns) & DRC & DRT WL ($\mu$m) & HBTs & Repeats \\
+\midrule
+\multirow{6}{*}{\texttt{bp\_fe}}
+ & Supplied Baseline ($x_0$) & 0 & -- & $-8828.74$ & $+0.00$ & $-4.00944$ & $+0.00000$ & 4257 & $1{,}378{,}685.12$ & 1149 & 2 \\
+ & MLS v1 (historical smoke) & -- & -- & $-8783.38$ & $+45.36$ & $-3.64110$ & $+0.36834$ & 4093 & $1{,}373{,}636.62$ & 1151 & 1 \\
+ & MLS v2 (historical official) & 12 & -- & $-8580.84$ & $+247.90$ & $-3.60134$ & $+0.40810$ & 4105 & $1{,}377{,}590.42$ & 1151 & 2 \\
+ & \textbf{MLS v3 Coverage Control} & 12 & 2/12 & $-8526.27$ & $+302.47$ & $-3.78425$ & $+0.22519$ & \textbf{4066} & $1{,}375{,}621.14$ & 1151 & 3 \\
+ & \textbf{MLS v3 Full (Cold Start)} & 12 & 3/12 & $\mathbf{-8486.05}$ & $\mathbf{+342.69}$ & $\mathbf{-3.33646}$ & $\mathbf{+0.67298}$ & 4176 & $\mathbf{1{,}373{,}795.59}$ & 1151 & 3 \\
+ & \textbf{MLS v3 Full (Warm Start)} & 40 & 7/40 & $\mathbf{-8486.05}$ & $\mathbf{+342.69}$ & $\mathbf{-3.33646}$ & $\mathbf{+0.67298}$ & 4176 & $\mathbf{1{,}373{,}795.59}$ & 1151 & 5 \\
+\midrule
+\multirow{2}{*}{\texttt{bp\_be}}
+ & Supplied Baseline ($x_0$) & 0 & -- & $-6886.91$ & $+0.00$ & $-4.32408$ & $+0.00000$ & 8099 & $2{,}368{,}525.41$ & 1105 & 2 \\
+ & MLS v3 Transfer (Best-TNS of 6/12)$^*$ & 6/12 & 0/6 & $-6877.85$ & $+9.06$ & $-4.33245$ & $-0.00837$ & 8144 & $2{,}352{,}449.79$ & 1107 & 1 \\
+\bottomrule
+\multicolumn{12}{p{0.96\textwidth}}{\footnotesize $^*$Paused at 6/12 candidates by the 30\,GiB free-disk guard; trial \texttt{63ffcbb1} improves TNS and cuts WL by $16.08$\,mm but is rejected by WNS and DRC baseline guards.}
+\end{tabular}
+\end{table*}
+
+\subsection{Empirical RC and Marginal Congestion Proxy}
+Cheap physical surrogates schedule candidate evaluation. Bounded die-local A* search scores gcell capacity $c_e$ and demand $q_e$ via
+\begin{equation}
+  \Phi(c_e, q_e) = \rho_e^2 + 8\pos{\rho_e - 1}^2, \qquad \rho_e = q_e / \max(1, c_e),
+\label{eq:cong}
+\end{equation}
+blocking zero-capacity edges and releasing net $n$'s old demand once beforehand so macro blockages are never double-subtracted.
+
+Under the full profile, unit-length wire $(r,c)$ parameters are empirical length-weighted averages of routed segments grouped by die, direction ($\text{H}/\text{V}$), and length bin ($<50$, $50$--$200$, $\ge 200\,\mu$m; $<10$ samples fall back to the die-direction group). Elmore delay~\cite{elmore} compares old and split trees:
+\begin{equation}
+  \widehat{t}_i = R_{\mathrm{drv}} C_{\mathrm{total}} + \sum_{e \in \operatorname{path}(d_n, i)} R_e C_{\mathrm{down}}(e),
+\label{eq:elmore}
+\end{equation}
+modeling Liberty driver $R_{\mathrm{drv}}$, pin loads, via-stack access resistance to \texttt{metal10}/\texttt{metal11}, and $3\,\Omega / 0.6$\,fF per HBT. A normalized weighted sum of predicted $\Delta\tns$, $\Delta\wns$, congestion, $\Delta\wl$, HBTs, and access pressure ranks proposals. Crucially, \emph{negative or unavailable proxy utility never vetoes a legal proposal}, preserving high-fanout branch edits where source-side Elmore estimation is omitted.
+
+\subsection{Diversity Beam Search and Baseline Guards}
+Each batch dispatches up to 6 candidates in a $3:2:1$ mix of timing, geometry, and exploration queues ($\le 2$ per net), prioritizing untried parents, nets, and partitions across a beam of $B=3$ distinct-net accepted elites plus persistent baseline parent $x_0$.
+
+Candidates replay transactionally from pristine post-CTS input, run 8-thread GRT, and enter the unchanged 32-thread official evaluator (up to 2 concurrent jobs). Across repeated measurements $r$, let $T_x^- = \min_r \tns_{x,r}$, $W_x^- = \min_r \wns_{x,r}$, $D_x^+ = \max_r \drc_{x,r}$, and $L_x^+ = \max_r \wl_{x,r}$. A legal, connected candidate within $0.3C_H$ is accepted iff
+\begin{equation}
+  T_x^- > T_0^+ + \eta, \quad W_x^- \ge W_0^+, \quad D_x^+ \le D_0^-, \quad L_x^+ \le L_0^-,
+\label{eq:guard}
+\end{equation}
+where $(T_0^+, W_0^+, D_0^-, L_0^-)$ are the best repeated values of original baseline $x_0$ and $\eta$ bounds repeat noise ($0.00$\,ns observed on \texttt{bp\_fe}). Anchoring guards to $x_0$ permits non-monotonic parent-relative steps without regressing below baseline. Selected winners undergo two extra independent official repeats before publication.
+
+\section{Experimental Evaluation}
+\subsection{Setup and Controlled Study Arms}
+Experiments use the official release \path{open3dbench_8cases_post_hbt_input_20260724} (\texttt{nangate45\_3D}) and frozen evaluator image \path{sha256:8a864301a76c7af5}~\cite{benchmark,contest}. Calling \texttt{contest evaluate} checks cell/pin preservation, logical equivalence, and HBT/guide legality, runs die-by-die TritonRoute (\texttt{droute\_end\_iter=2}), converts HBTs, extracts RC, verifies physical connectivity, and runs OpenSTA. On \texttt{bp\_fe}, we evaluate three completed arms: (1)~\textbf{Coverage Control} (12 candidates; 32-net screening without $50\,\mu$m filtering, but GRT 2k-path STA, RMST cuts with $|S_n|\le 32$, static layer RC, and $B=1$); (2)~\textbf{Full Cold Start} (12 candidates; post-DRT STA replay, SPEF RC-subtree cuts including high-fanout nets, empirical layer RC, and $B=3$ without seeds); and (3)~\textbf{Full Warm Start} (40 candidates seeded with verified v2 states and the cold winner).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+  \begin{axis}[
+      name=ax1,
+      width=3.95cm, height=3.55cm,
+      ybar,
+      bar width=6pt,
+      ymin=0, ymax=395,
+      ylabel={$\Delta\tns$ over Base (ns)},
+      ylabel style={font=\sffamily\scriptsize, yshift=-4pt},
+      symbolic x coords={v1,v2,v3-Cov,v3-Full},
+      xtick=data,
+      xticklabel style={font=\sffamily\tiny},
+      ytick={0,100,200,300},
+      yticklabel style={font=\sffamily\tiny},
+      enlarge x limits=0.22,
+      ymajorgrids=true,
+      grid style={dashed, black!15},
+      title={\sffamily\scriptsize\bfseries (a) \texttt{bp\_fe} Progression},
+      title style={yshift=-3pt},
+      nodes near coords,
+      every node near coord/.append style={font=\sffamily\tiny, anchor=south, inner sep=1pt}
+  ]
+    \addplot[fill=blue!45, draw=blue!75!black] coordinates {(v1,45.4) (v2,247.9) (v3-Cov,302.5) (v3-Full,342.7)};
+  \end{axis}
+
+  \begin{axis}[
+      name=ax2,
+      at={(ax1.east)}, anchor=west, xshift=0.76cm,
+      width=4.20cm, height=3.55cm,
+      xmin=-660, xmax=410,
+      ymin=-0.70, ymax=0.80,
+      xlabel={$\Delta\tns$ (ns)},
+      ylabel={$\Delta\wns$ (ns)},
+      xlabel style={font=\sffamily\scriptsize, yshift=2pt},
+      ylabel style={font=\sffamily\scriptsize, yshift=-6pt},
+      xtick={-600,-300,0,300},
+      ytick={-0.6,-0.3,0,0.3,0.6},
+      xticklabel style={font=\sffamily\tiny},
+      yticklabel style={font=\sffamily\tiny},
+      grid=major,
+      grid style={dashed, black!15},
+      title={\sffamily\scriptsize\bfseries (b) Candidate Trade-offs},
+      title style={yshift=-3pt},
+      legend style={font=\sffamily\tiny, fill=white, fill opacity=0.88, draw=black!30, inner sep=0.8pt, at={(0.03,0.97)}, anchor=north west}
+  ]
+    \fill[green!12, opacity=0.6] (axis cs:0,0) rectangle (axis cs:410,0.80);
+    \draw[black!50, densely dotted] (axis cs:0,-0.70) -- (axis cs:0,0.80);
+    \draw[black!50, densely dotted] (axis cs:-660,0) -- (axis cs:410,0);
+
+    \addplot[only marks, mark=x, mark size=2.0pt, red!75!black, thick] coordinates {
+      (-500.37,-0.0761) (-0.73,0.0302) (94.25,-0.2046) (-391.7,-0.2971) (-312.35,0.206) (-18.39,0.0486)
+      (-106.1,-0.1085) (-616.8,-0.6215) (-183.16,0.287) (-597.61,-0.3765) (-491.37,-0.4024)
+    };
+    \addplot[only marks, mark=triangle*, mark size=1.9pt, orange!85!black] coordinates {
+      (60.01,0.1339) (135.63,0.0594) (223.38,0.0889) (161.69,0.247)
+      (142.83,0.4139) (114.69,0.2649) (24.54,0.2715) (172.87,0.6103)
+    };
+    \addplot[only marks, mark=*, mark size=2.0pt, green!55!black] coordinates {
+      (302.47,0.2252) (40.38,0.293) (7.29,0.1419) (112.76,0.3617)
+    };
+    \addplot[only marks, mark=star, mark size=3.2pt, blue!80!black, thick] coordinates {
+      (342.69,0.6730)
+    };
+    \node[font=\sffamily\tiny, text=blue!80!black, anchor=east] at (axis cs:325,0.69) {\texttt{net1194}};
+    \legend{TNS/WNS Regr., WL/DRC Guard, Accepted, v3 Winner}
+  \end{axis}
+\end{tikzpicture}
+\Description{Two plots: panel a bar chart showing TNS gain rising from 45.4 ns in v1 to 342.7 ns in v3-Full; panel b scatter plot of 24 bp_fe candidates showing delta TNS versus delta WNS and guard filtering.}
+\caption{(a) Official post-DRT $\Delta\tns$ progression on \texttt{bp\_fe}. (b) Post-DRT trade-offs across all 24 cold and coverage candidates; 8 timing-positive trials violate $\wl$/$\drc$ guards, while 5 pass all guards.}
+\label{fig:plots}
+\end{figure}
+
+\subsection{Quality Gains, Topology, and Coverage}
+Table~\ref{tab:main} and Figure~\ref{fig:plots}(a) report official results. Removing net starvation alone allows \textbf{Coverage Control} to reach $+302.47$\,ns $\Delta\tns$ and $4{,}066$ DRCs ($-191$), surpassing \texttt{MLS v2} ($+247.90$\,ns) under the same 12-candidate budget. \textbf{Full Cold Start} achieves the best timing and wirelength quality: $\tns$ improves by $+342.69$\,ns ($3.88\%$ magnitude reduction; $+94.79$\,ns over v2), $\wns$ improves by $+0.67298$\,ns (\textbf{16.78\%}), $\drc$ drops by 81 ($1.90\%$), and $\wl$ drops by $4{,}889.53\,\mu$m ($0.35\%$), adding just two HBTs ($1{,}151 \le 1{,}729$ free limit). \textbf{Warm Start} evaluates 40 further multi-net and $\pm p$ refinement candidates (7 feasible) and confirms the cold winner across 5 total independent measurements.
+
+The winning edit splits \texttt{net1194}—a \textbf{703-sink} net excluded by v2—and migrates a 5-sink RC subtree in the branch target buffer (\texttt{btb\_1}) via HBTs at $(89.195, 293.970)$ and $(108.395, 338.770)\,\mu$m ($64.0\,\mu$m upper-die span, $3p+7p$), leaving the driver and 698 sinks on the bottom die. Because coarse Elmore estimation is skipped on 703-sink trees, retaining this edit without proxy vetoing was decisive.
+
+Table~\ref{tab:diag} and Figure~\ref{fig:plots}(b) highlight feedback and guard behavior: post-DRT STA replay boosts violated-endpoint coverage from $18.7\%$ ($26.4\%$ negative slack mass) to \textbf{100\%} ($3{,}593$ endpoints, $5{,}728$ paths on \texttt{bp\_fe}; $2{,}856$ endpoints, $5{,}028$ paths on \texttt{bp\_be}). Meanwhile, of 37 $\tns$-improving \texttt{bp\_fe} trials, 24 violate $\wl$ or $\drc$ guards and one fails only the $\wns$ guard.
+
+\begin{table}[t]
+\centering
+\caption{STA feedback coverage, 32-net proposal generation, baseline-guard rejections, and runtime across stages.}
+\label{tab:diag}
+\footnotesize
+\setlength{\tabcolsep}{2.8pt}
+\begin{tabular}{lrrrr}
+\toprule
+Metric / Stage & \texttt{bp\_fe} Cov & \texttt{bp\_fe} Cold & \texttt{bp\_fe} Warm & \texttt{bp\_be} Trans \\
+\midrule
+STA Feedback Source & GRT (2k) & Post-DRT & Post-DRT & Post-DRT \\
+Violated Endpts & $671/3582$ & $3593/3593$ & $3593/3593$ & $2856/2856$ \\
+Endpt / Slack Coverage & $18.7/26.4\%$ & $100/100\%$ & $100/100\%$ & $100/100\%$ \\
+Root Proposals / Nets & $401 / 32$ & $463 / 32$ & $473 / 32^*$ & $488 / 32$ \\
+\midrule
+Evaluated / Budget & $12 / 12$ & $12 / 12$ & $40 / 40$ & $6 / 12$ \\
+Positive $\Delta\tns$ Trials & 7 & 7 & 23 & 1 \\
+Rejects (WL / DRC) & $7 / 3$ & $5 / 3$ & $25 / 12$ & $0 / 1$ \\
+Rejects (TNS / WNS) & $5 / 3$ & $5 / 4$ & $17 / 6$ & $5 / 6$ \\
+\textbf{Accepted Feasible} & \textbf{2} & \textbf{3} & \textbf{7} & \textbf{0} \\
+\midrule
+GRT / Wall Time & $13.0 / 71.9$\,m & $13.3 / 75.9$\,m & $44.4 / 224.0$\,m & paused \\
+\bottomrule
+\multicolumn{5}{l}{\scriptsize $^*$Warm root on v2 seed \texttt{4c904ca7}; cold baseline produces 463 proposals.}
+\end{tabular}
+\end{table}
+
+\subsection{Runtime, Negative Transfer, and Limitations}
+\textbf{Runtime:} Cold-start 8-thread GRT averages $66.4$\,s/candidate ($13.3$\,min total) and planning takes $\sim\!15.6$\,s, whereas 32-thread official DRT/RCX/STA dominates the $75.9$\,min wall time ($224.0$\,min for warm start). Hence MLS v3 is an offline quality search rather than a contest-runtime reducer.
+
+\textbf{Negative Transfer on \texttt{bp\_be} \& Scope:} Before the 30\,GiB free-disk guard paused the study at stage 4/10, 6 of 12 \texttt{bp\_be} candidates completed evaluation. All six cut routed wirelength ($-2.16$ to $-16.71$\,mm) and 5/6 reduced DRC ($-87$ to $-161$), confirming congestion relief, yet HBT/via-stack delays worsened $\wns$ on all six ($-7.9$ to $-241.0$\,ps), triggering baseline guard rejection. Consequently, our results demonstrate a reproducible \texttt{bp\_fe} gain and a negative-transfer diagnostic on \texttt{bp\_be}, not an 8-case claim. Remaining limits include combined-factor control comparison, bottom-to-upper sharing only, fixed initial 3D HBTs, and nonzero residual DRC under 2-iteration evaluation.
+
+\section{Conclusion}
+MLS v3 integrates 100\%-coverage order-faithful post-DRT timing replay, productive 32-net multi-stream screening, surgical SPEF RC-subtree offloading on high-fanout nets, and baseline-anchored beam search. On \texttt{bp\_fe}, cold-start search improves TNS by $3.88\%$ ($+342.69$\,ns) and WNS by $16.78\%$ ($+0.673$\,ns) while reducing DRC and wirelength with two extra HBTs. Future work targets fast post-DRT delay surrogates and slew-aware HBT insertion for cross-case transfer.
+
+\balance
+\begin{thebibliography}{8}
+
+\bibitem{benchmark}
+Yunqi Shi et~al. 2025.
+Open3DBench: Open-Source Benchmark for 3D-IC Backend Implementation and PPA Evaluation.
+\emph{arXiv:2503.12946}. \url{https://arxiv.org/abs/2503.12946}
+
+\bibitem{contest}
+Open3DBench Contributors. 2026.
+2026 EDA Elite Challenge Topic 5: Timing-Driven 3D Global Routing with Hybrid Bonding Co-Optimization.
+\url{https://github.com/lamda-bbo/Open3DBench/tree/EDA_contest}
+
+\bibitem{liao2024tcad}
+Y.~Zhao, P.~Liao, S.~Liu, J.~Jiang, Y.~Lin, and B.~Yu. 2024.
+Analytical Heterogeneous Die-to-Die 3D Placement With Macros.
+\emph{IEEE TCAD} 43, 12 (2024).
+
+\bibitem{mls}
+S.~Pentapati and S.~K. Lim. 2022.
+Metal Layer Sharing: A Routing Optimization Technique for Monolithic 3D ICs.
+\emph{IEEE TVLSI} 30, 9 (2022), 1355--1367. \doi{10.1109/TVLSI.2022.3181185}
+
+\bibitem{h3d}
+Y.~Zhao, F.~Gu, S.~Liu, P.~Liao, and B.~Yu. 2025.
+H3D: Heterogeneous Resources Aware Global Router for Face-to-Face Bonded 3D ICs.
+In \emph{Proc. IEEE/ACM ICCAD}. \doi{10.1109/ICCAD66269.2025.11240944}
+
+\bibitem{fastroute}
+M.~Pan, Y.~Xu, Y.~Zhang, and C.~Chu. 2012.
+FastRoute: An Efficient and High-Quality Global Router.
+\emph{VLSI Design} 2012, Article 608362 (2012). \doi{10.1155/2012/608362}
+
+\bibitem{tritonroute}
+A.~B. Kahng, L.~Wang, and B.~Xu. 2021.
+TritonRoute: The Open-Source Detailed Router.
+\emph{IEEE TCAD} 40, 3 (2021), 547--559. \doi{10.1109/TCAD.2020.3003234}
+
+\bibitem{elmore}
+W.~C. Elmore. 1948.
+The Transient Response of Damped Linear Networks with Particular Regard to Wideband Amplifiers.
+\emph{J. Appl. Phys.} 19, 1 (1948), 55--63. \doi{10.1063/1.1697872}
+
+\end{thebibliography}
+
+\end{document}

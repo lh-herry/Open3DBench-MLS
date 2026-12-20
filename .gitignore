@@ -1,0 +1,15 @@
+/.contest/
+/input/
+/output/
+/reports/
+.vscode/
+.codex/
+.DS_Store
+~$*
+__pycache__/
+*.py[cod]
+*.tar
+*.tar.*
+*.tgz
+*.zip
+*.7z
