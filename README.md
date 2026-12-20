@@ -82,7 +82,3 @@ python3 -B opt-code/mls_v3/study.py report
 ```
 
 See [experiment options](opt-code/mls_v3/) for checkpoints, transfer runs and the original warm-start dependencies. The input bundle, evaluator image and historical routing databases are external to this repository.
-
-## 7. Acknowledgements
-
-This course project builds on [Open3DBench, EDA contest release](https://github.com/lamda-bbo/Open3DBench/tree/EDA_contest), [OpenROAD](https://github.com/The-OpenROAD-Project/OpenROAD) and the [team development branch](https://github.com/FreeBUN-maker/Open3DBench/tree/contest). The [report](docs/course_project/report.pdf) discusses prior work on metal layer sharing and 3D routing.
