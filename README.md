@@ -1,9 +1,5 @@
 # MLS v3 · Timing-guided metal layer sharing for 3D global routing
 
-**Tongbin Zhao (赵同彬) and Han Liu (刘函)**
-
-Peking University · VLSI CAD · Fall 2026
-
 [Report (PDF)](docs/course_project/report.pdf) · [Slides (PowerPoint)](docs/course_project/slides.pptx) · [Source code](opt-code/mls_v3/) · [Measurements](docs/course_project/results.json)
 
 ## 1. Overview
